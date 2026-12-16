@@ -865,6 +865,11 @@ Return Value:
 --*/
 
 {
+    if (Lun < 2 && getenv("WSL_GUNYAH"))
+    {
+        return Lun == 0 ? DEVFS_PATH "/vda" : DEVFS_PATH "/vdb";
+    }
+
     auto DeviceName = GetLunDeviceName(Lun);
 
     return std::format("{}/{}", DEVFS_PATH, DeviceName.c_str());
@@ -1610,6 +1615,11 @@ Return Value:
     AddEnvironmentVariable(LX_WSL2_INSTALL_PATH, InstallPath);
     AddEnvironmentVariable(LX_WSL2_USER_PROFILE, UserProfile);
     AddEnvironmentVariable(LX_WSL2_NETWORKING_MODE_ENV, std::to_string(static_cast<int>(Config.NetworkingMode)).c_str());
+    if (DistroInitPid.has_value() && getenv("WSL_GUNYAH"))
+    {
+        AddEnvironmentVariable("WSLG_USE_MSTSC", "1");
+    }
+
 
     if (DistroCgroupNamespaceFd >= 0)
     {
@@ -2043,6 +2053,19 @@ Return Value:
     //
     // Move the devtmpfs, procfs, sysfs and system distro vhd mounts before chrooting.
     //
+
+    if (getenv("WSL_GUNYAH"))
+    {
+        for (const auto* source : {"/usr/bin/busybox", "/usr/sbin/gunyah-dhcp"})
+        {
+            const auto target = std::format("{}{}", SYSTEM_DISTRO_PATH, source);
+            wil::unique_fd file{open(target.c_str(), O_CREAT | O_RDONLY | O_CLOEXEC, 0755)};
+            if (!file || mount(source, target.c_str(), nullptr, MS_BIND, nullptr) < 0)
+            {
+                return -1;
+            }
+        }
+    }
 
     for (const auto* Source : {DEVFS_PATH, PROCFS_PATH, SYSFS_PATH, SYSTEM_DISTRO_VHD_PATH})
     {
@@ -3346,6 +3369,21 @@ try
         //
         // Start the guest network service.
         //
+
+        if (getenv("WSL_GUNYAH"))
+        {
+            const timespec now{static_cast<time_t>(EarlyConfig->GunyahBootTime), 0};
+            if (now.tv_sec > 0 && clock_settime(CLOCK_REALTIME, &now) < 0)
+            {
+                LOG_ERROR("Failed to set Gunyah guest clock, {}", errno);
+            }
+
+            StartWorkerProcess("udhcpc", [] {
+                constexpr auto busybox = "/usr/bin/busybox";
+                execl(busybox, busybox, "udhcpc", "-f", "-i", "eth0", "-s", "/usr/sbin/gunyah-dhcp", nullptr);
+                LOG_ERROR("Failed to start Gunyah DHCP client, {}", errno);
+            });
+        }
 
         if (StartGuestNetworkService(SocketFd.get(), std::move(DnsTunnelingSocketFd), EarlyConfig->DnsTunnelingIpAddress) < 0)
         {

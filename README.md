@@ -1,4 +1,29 @@
-# Welcome to the Windows Subsystem for Linux (WSL) repository
+# WSL 2 on Gunyah
+
+This repository adapts Microsoft WSL to run ARM64 WSL 2 distributions on
+Qualcomm Gunyah. It adds the Gunyah backend to WslService, connects the VM
+over VirtIO vsock, and configures the WSLg system distribution.
+
+The port is based on [Microsoft WSL commit `726e0da9`](https://github.com/microsoft/WSL/commit/726e0da9f555fe8d051c2cd8e959e2b20404b56c).
+The driver and Emulation app are in the [WoA project](https://github.com/AnyLaySys/woa_oneplus_ace5_pro/tree/main/src/qcom-gh).
+Running Gunyah WSL also requires the Gunyah VMM, the ARM64 WSL kernel and
+device trees, and the matching Microsoft ARM64 WSL installation.
+
+## Build the ARM64 service and initramfs
+
+Run from a Visual Studio Developer Command Prompt with ARM64 C++ tools,
+LLVM, and the Windows SDK installed.
+
+```cmd
+cmake -S . -B out -A ARM64 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=/EHsc" -DPACKAGE_VERSION=3.0.5.1 -DWSL_NUGET_PACKAGE_VERSION=3.0.5
+cmake --build out --config Release --target wslservice initramfs
+```
+
+Use `-DLLVM_INSTALL_DIR=C:/path/to/llvm/bin` to select a standalone LLVM
+installation. The [WoA WSL guide](https://github.com/AnyLaySys/woa_oneplus_ace5_pro/blob/main/src/qcom-gh/app/wsl/README.md)
+covers the additional VM and deployment steps.
+
+## Upstream Windows Subsystem for Linux
 
 <p align="center">
   <img src="./Images/Square44x44Logo.targetsize-256.png" alt="WSL logo"/>

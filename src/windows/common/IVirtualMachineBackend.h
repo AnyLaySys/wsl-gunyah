@@ -46,7 +46,8 @@ inline constexpr HRESULT c_notSupported = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED
 enum class BackendKind
 {
     Hcs,
-    OpenVmm
+    OpenVmm,
+    Gunyah
 };
 
 struct VmInstanceId

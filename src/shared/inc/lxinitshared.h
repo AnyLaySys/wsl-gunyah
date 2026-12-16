@@ -1344,6 +1344,7 @@ typedef struct _LX_MINI_INIT_EARLY_CONFIG_MESSAGE
     unsigned int KernelModulesDeviceId;
     unsigned int HostnameOffset;
     unsigned int KernelModulesListOffset;
+    int64_t GunyahBootTime;
     char Buffer[];
 
     PRETTY_PRINT(

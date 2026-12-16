@@ -15,6 +15,7 @@ Abstract:
 #include "precomp.h"
 #include "WslCoreVm.h"
 #include "HcsVirtualMachineBackend.h"
+#include "GunyahVirtualMachineBackend.h"
 #include "GuestDeviceManager.h"
 #include "WslCoreNetworkingSupport.h"
 #include <lxfsshares.h>
@@ -86,11 +87,12 @@ WslCoreVm::WslCoreVm(_In_ wsl::core::Config&& VmConfig, _In_ InitializeDrvFsCall
 }
 
 std::unique_ptr<WslCoreVm> WslCoreVm::Create(
-    _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs)
+    _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs, const std::filesystem::path& disk)
 {
     THROW_HR_IF(E_INVALIDARG, !InitializeDrvFs);
 
     auto newInstance = std::unique_ptr<WslCoreVm>{new WslCoreVm{std::move(VmConfig), std::move(InitializeDrvFs)}};
+    newInstance->m_gunyahDisk = disk;
     try
     {
         const auto startTimeMs = GetTickCount64();
@@ -186,6 +188,24 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
         m_tempDirectoryCreated = true;
     }
     CATCH_LOG();
+
+    if (!m_gunyahDisk.empty())
+    {
+        m_vmConfig.EnableVirtio = false;
+        m_vmConfig.EnableVirtioFs = false;
+        m_vmConfig.EnableVirtio9p = false;
+        m_vmConfig.EnableGpuSupport = false;
+        m_vmConfig.SwapSizeBytes = 0;
+        m_vmConfig.EnableHostFileSystemAccess = false;
+        m_vmConfig.EnableDebugConsole = false;
+        m_vmConfig.DebugConsoleLogFile.clear();
+        m_vmConfig.EnableDnsTunneling = false;
+        m_vmConfig.EnableLocalhostRelay = false;
+        m_vmConfig.EnableNestedVirtualization = false;
+        m_vmConfig.MaxCrashDumpCount = -1;
+        m_vmConfig.NetworkingMode = NetworkingMode::None;
+        m_vmConfig.SwiotlbSizeBytes = 0;
+    }
 
     // If a private kernel was not specified, use the default.
     m_defaultKernel = m_vmConfig.KernelPath.empty();
@@ -346,10 +366,22 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
 
     // Create the utility VM through the backend. WslCoreVm owns WSL protocol and product policy;
     // the backend owns HCS configuration and the compute-system lifetime.
-    auto backendRequest = GenerateBackendRequest(VmId);
+    if (m_gunyahDisk.empty())
     {
+        auto backendRequest = GenerateBackendRequest(VmId);
         SlowOperationWatcher slowOperation{"HcsCreateSystem"};
         m_backend = HcsVirtualMachineBackend::Create(backendRequest);
+    }
+    else
+    {
+        auto backend = std::make_unique<GunyahVirtualMachineBackend>(VmInstanceId{VmId, m_userToken},
+            m_installPath / L"Gunyah", m_gunyahDisk, m_vmConfig.EnableGuiApps);
+        if (backend->HasSystemDisk())
+        {
+            m_systemDistroDeviceType = LxMiniInitMountDeviceTypeLun;
+            m_systemDistroDeviceId = 1;
+        }
+        m_backend = std::move(backend);
     }
     m_vmCrashEvent = m_backend->GetCrashEvent();
     m_runtimeId = m_backend->GetDescription().Identity.VmId;
@@ -597,7 +629,10 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
     //
     // N.B. This must be done before sending the initial configuration message because some guest
     //      behavior is determined by the networking mode.
-    ValidateNetworkingMode();
+    if (m_gunyahDisk.empty())
+    {
+        ValidateNetworkingMode();
+    }
 
     // Send the early configuration message.
     wsl::shared::MessageWriter<LX_MINI_INIT_EARLY_CONFIG_MESSAGE> message(LxMiniInitMessageEarlyConfig);
@@ -616,8 +651,20 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
     message.WriteString(message->KernelModulesListOffset, m_vmConfig.KernelModulesList);
     message->DnsTunnelingIpAddress = m_vmConfig.DnsTunnelingIpAddress.value_or(0);
 
+    if (!m_gunyahDisk.empty())
+    {
+        message->GunyahBootTime = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    }
+
     auto transaction = m_miniInitChannel.StartTransaction();
     transaction.Send<LX_MINI_INIT_EARLY_CONFIG_MESSAGE>(message.Span());
+
+    if (!m_gunyahDisk.empty())
+    {
+        AcceptConnection(m_vmConfig.KernelBootTimeout);
+        InitializeGuest();
+        return;
+    }
 
     {
         ExecutionContext context(Context::ConfigureNetworking);
@@ -921,6 +968,28 @@ WslCoreVm::~WslCoreVm() noexcept
 
 wil::unique_socket WslCoreVm::AcceptConnection(_In_ DWORD ReceiveTimeout, _In_ const std::source_location& Location) const
 {
+    if (!m_gunyahDisk.empty())
+    {
+        const auto deadline = GetTickCount64() + m_vmConfig.KernelBootTimeout;
+        WSAPOLLFD poll{m_guestListener.Socket.get(), POLLRDNORM, 0};
+        while (!m_terminatingEvent.is_signaled() && GetTickCount64() < deadline)
+        {
+            const auto ready = WSAPoll(&poll, 1, 100);
+            GunyahVirtualMachineBackend::CheckSocket(ready);
+            if (ready)
+            {
+                wil::unique_socket socket{accept(poll.fd, nullptr, nullptr)};
+                GunyahVirtualMachineBackend::CheckSocket(socket ? 0 : SOCKET_ERROR);
+                if (ReceiveTimeout)
+                {
+                    GunyahVirtualMachineBackend::CheckSocket(setsockopt(socket.get(), SOL_SOCKET, SO_RCVTIMEO,
+                        reinterpret_cast<const char*>(&ReceiveTimeout), sizeof(ReceiveTimeout)));
+                }
+                return socket;
+            }
+        }
+        THROW_HR(m_terminatingEvent.is_signaled() ? E_ABORT : HRESULT_FROM_WIN32(WAIT_TIMEOUT));
+    }
     auto socket = wsl::windows::common::socket::CancellableAccept(
                       m_guestListener.Socket.get(), m_vmConfig.KernelBootTimeout, m_terminatingEvent.get(), Location)
                       .value_or(wil::unique_socket{});
@@ -1215,7 +1284,10 @@ std::shared_ptr<LxssRunningInstance> WslCoreVm::CreateInstance(
         WI_SetFlag(flags, LxMiniInitMessageFlagLaunchSystemDistro);
         sharedMemoryRoot = m_sharedMemoryRoot;
 
-        userProfile = m_userProfile;
+        if (m_gunyahDisk.empty())
+        {
+            userProfile = m_userProfile;
+        }
     }
 
     WI_SetFlagIf(flags, LxMiniInitMessageFlagExportCompressGzip, WI_IsFlagSet(ExportFlags, LXSS_EXPORT_DISTRO_FLAGS_GZIP));
@@ -1255,6 +1327,10 @@ std::shared_ptr<LxssRunningInstance> WslCoreVm::CreateInstanceInternal(
     // N.B. If the system distro is enabled the share will still be created since
     //      GUI apps require access to the Windows file system in order to launch mstsc.
     LXSS_DISTRO_CONFIGURATION localConfig = Configuration;
+    if (!m_gunyahDisk.empty())
+    {
+        localConfig.Flags &= ~(LXSS_DISTRO_FLAGS_ENABLE_INTEROP | LXSS_DISTRO_FLAGS_APPEND_NT_PATH);
+    }
     WI_ClearFlagIf(localConfig.Flags, LXSS_DISTRO_FLAGS_ENABLE_DRIVE_MOUNTING, !m_vmConfig.EnableHostFileSystemAccess);
 
     // Establish a communication channel with the init daemon.

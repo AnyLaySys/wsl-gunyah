@@ -611,7 +611,7 @@ private:
     /// Ensures that the utility VM has been created.
     /// </summary>
     _Requires_exclusive_lock_held_(m_instanceLock)
-    void _CreateVm();
+    void _CreateVm(const std::filesystem::path& disk = {});
 
     /// <summary>
     /// Deletes distribution filesystem.

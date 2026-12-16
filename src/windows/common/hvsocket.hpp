@@ -33,6 +33,8 @@ wil::unique_socket Connect(
     ULONG Timeout = 30000,
     const std::source_location& Location = std::source_location::current());
 
+void RegisterGunyah(const GUID& vmId, std::wstring path);
+void UnregisterGunyah(const GUID& vmId);
 wil::unique_socket Create();
 
 wil::unique_socket Listen(_In_ const GUID& VmId, _In_ unsigned long Port, _In_ int Backlog = -1);

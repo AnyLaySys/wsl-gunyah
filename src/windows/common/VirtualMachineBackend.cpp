@@ -103,6 +103,7 @@ std::unique_ptr<IVirtualMachineBackend> CreateVirtualMachineBackend(BackendKind 
 {
     switch (Kind)
     {
+    case BackendKind::Gunyah:
     case BackendKind::OpenVmm:
         THROW_HR(wsl::windows::common::vm::c_notSupported);
 
@@ -117,6 +118,7 @@ VmPlatformCapabilities QueryVirtualMachineBackendCapabilities(BackendKind Kind)
 {
     switch (Kind)
     {
+    case BackendKind::Gunyah:
     case BackendKind::OpenVmm:
         THROW_HR(wsl::windows::common::vm::c_notSupported);
 

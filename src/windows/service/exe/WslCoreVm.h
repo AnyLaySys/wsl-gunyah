@@ -55,7 +55,7 @@ public:
     using InitializeDrvFsCallback = std::function<LX_INIT_DRVFS_MOUNT(HANDLE)>;
 
     static std::unique_ptr<WslCoreVm> Create(
-        _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs);
+        _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs, const std::filesystem::path& disk = {});
 
     ~WslCoreVm() noexcept;
 
@@ -94,6 +94,8 @@ public:
     void EjectVhd(_In_ PCWSTR VhdPath);
 
     const wsl::core::Config& GetConfig() const noexcept;
+
+    const std::filesystem::path& GetGunyahDisk() const noexcept { return m_gunyahDisk; }
 
     GUID GetRuntimeId() const;
 
@@ -244,6 +246,7 @@ private:
     int m_pageReportingOrder;
     WslTraceLoggingClient m_traceClient;
     std::filesystem::path m_rootFsPath;
+    std::filesystem::path m_gunyahDisk;
     std::filesystem::path m_tempPath;
     wil::shared_handle m_userToken;
     wil::unique_handle m_restrictedToken;

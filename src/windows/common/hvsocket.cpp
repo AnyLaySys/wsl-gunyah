@@ -14,11 +14,37 @@ Abstract:
 
 #include "precomp.h"
 #include <mutex>
+#include <afunix.h>
 #include "socket.hpp"
 #include "hvsocket.hpp"
 #pragma hdrstop
 
 namespace {
+std::mutex gunyahMutex;
+std::vector<std::pair<GUID, std::wstring>> gunyahEndpoints;
+
+wil::unique_socket ConnectGunyah(const GUID& vmId, uint32_t port)
+{
+    SOCKADDR_UN address{};
+    address.sun_family = AF_UNIX;
+    {
+        std::lock_guard lock{gunyahMutex};
+        auto endpoint = std::ranges::find_if(gunyahEndpoints, [&](const auto& entry) { return IsEqualGUID(entry.first, vmId); });
+        if (endpoint == gunyahEndpoints.end())
+        {
+            return {};
+        }
+        THROW_LAST_ERROR_IF(!WideCharToMultiByte(CP_UTF8, 0, endpoint->second.c_str(), -1,
+            address.sun_path, sizeof(address.sun_path), nullptr, nullptr));
+    }
+    wil::unique_socket result{WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, WSA_FLAG_OVERLAPPED)};
+    THROW_WIN32_IF(static_cast<DWORD>(WSAGetLastError()), !result);
+    THROW_WIN32_IF(static_cast<DWORD>(WSAGetLastError()), connect(result.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR);
+    auto data = std::as_bytes(std::span{&port, 1});
+    wsl::windows::common::socket::Send(result.get(), gsl::span(reinterpret_cast<const gsl::byte*>(data.data()), data.size()));
+    return result;
+}
+
 void InitializeSocketAddress(_In_ const GUID& VmId, _In_ unsigned long Port, _Out_ PSOCKADDR_HV Address)
 {
     RtlZeroMemory(Address, sizeof(*Address));
@@ -37,6 +63,18 @@ void InitializeWildcardSocketAddress(_Out_ PSOCKADDR_HV Address)
 }
 } // namespace
 
+void wsl::windows::common::hvsocket::RegisterGunyah(const GUID& vmId, std::wstring path)
+{
+    std::lock_guard lock{gunyahMutex};
+    gunyahEndpoints.emplace_back(vmId, std::move(path));
+}
+
+void wsl::windows::common::hvsocket::UnregisterGunyah(const GUID& vmId)
+{
+    std::lock_guard lock{gunyahMutex};
+    std::erase_if(gunyahEndpoints, [&](const auto& entry) { return IsEqualGUID(entry.first, vmId); });
+}
+
 wil::unique_socket wsl::windows::common::hvsocket::Connect(
     _In_ const GUID& VmId, _In_ unsigned long Port, _In_opt_ HANDLE ExitHandle, _In_opt_ ULONG Timeout, _In_ const std::source_location& Location)
 {
@@ -46,6 +84,10 @@ wil::unique_socket wsl::windows::common::hvsocket::Connect(
 wil::unique_socket wsl::windows::common::hvsocket::Connect(
     _In_ const GUID& VmId, _In_ unsigned long Port, _In_ gsl::span<const HANDLE> ExitHandles, _In_opt_ ULONG Timeout, _In_ const std::source_location& Location)
 {
+    if (auto socket = ConnectGunyah(VmId, Port))
+    {
+        return socket;
+    }
     OVERLAPPED Overlapped{};
     const wil::unique_event OverlappedEvent(wil::EventOptions::ManualReset);
     Overlapped.hEvent = OverlappedEvent.get();

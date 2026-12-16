@@ -260,7 +260,7 @@ file(MAKE_DIRECTORY ${GENERATED_DIR})
 # Generate Source Link JSON so debuggers can fetch source from GitHub (pipeline builds only)
 if (DEFINED PIPELINE_BUILD_ID)
     set(SOURCELINK_JSON "${GENERATED_DIR}/sourcelink.json")
-    file(WRITE "${SOURCELINK_JSON}" "{\"documents\":{\"${CMAKE_SOURCE_DIR}/*\":\"https://raw.githubusercontent.com/microsoft/WSL/${COMMIT_HASH}/*\"}}")
+    file(WRITE "${SOURCELINK_JSON}" "{\"documents\":{\"${CMAKE_SOURCE_DIR}/*\":\"https://raw.githubusercontent.com/AnyLaySys/wsl-gunyah/${COMMIT_HASH}/*\"}}")
 endif()
 
 set(PACKAGE_CERTIFICATE ${GENERATED_DIR}/dev-cert.pfx)
@@ -347,7 +347,7 @@ if (${WSL_BUILD_THIN_PACKAGE})
     add_compile_definitions(WSL_DEV_THIN_MSI_PACKAGE="${BIN}/wsl.msi")
 endif ()
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /bigobj /W3 /WX /ZH:SHA_256")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /utf-8 /bigobj /W3 /WX /ZH:SHA_256")
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -DDEBUG -DDBG")
 set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /guard:cf /Qspectre")
 
@@ -426,27 +426,29 @@ function(find_vs_install_dir VERSION_RANGE OUTPUT_VAR)
     set(${OUTPUT_VAR} "${_vs_install_dir}" PARENT_SCOPE)
 endfunction()
 
-find_vs_install_dir("[17.0,18.0)" VS_INSTALL_DIR)
+if (NOT LLVM_INSTALL_DIR)
+    find_vs_install_dir("[17.0,18.0)" VS_INSTALL_DIR)
 
-if (NOT VS_INSTALL_DIR)
-    find_vs_install_dir("[18.0,19.0)" VS_INSTALL_DIR)
-    if (VS_INSTALL_DIR)
-        message(WARNING "Visual Studio 2022 was not found; using Visual Studio 2026 instead. clang-format output may differ from pipeline expectations.")
+    if (NOT VS_INSTALL_DIR)
+        find_vs_install_dir("[18.0,19.0)" VS_INSTALL_DIR)
+        if (VS_INSTALL_DIR)
+            message(WARNING "Visual Studio 2022 was not found; using Visual Studio 2026 instead. clang-format output may differ from pipeline expectations.")
+        endif()
     endif()
-endif()
 
-if (NOT VS_INSTALL_DIR)
-    message(FATAL_ERROR "Could not determine Visual Studio installation directory.")
-endif()
+    if (NOT VS_INSTALL_DIR)
+        message(FATAL_ERROR "Could not determine Visual Studio installation directory.")
+    endif()
 
-# Pick the first line returned from vswhere, in case multiple versions are returned.
-# TODO: Remove this and require VS 2026 once the CI supports it.
-string(REGEX MATCH "([^\n\r]+)" VS_INSTALL_DIR "${VS_INSTALL_DIR}")
+    # Pick the first line returned from vswhere, in case multiple versions are returned.
+    # TODO: Remove this and require VS 2026 once the CI supports it.
+    string(REGEX MATCH "([^\n\r]+)" VS_INSTALL_DIR "${VS_INSTALL_DIR}")
 
-if("${CMAKE_HOST_SYSTEM_PROCESSOR}" STREQUAL "AMD64")
-    set(LLVM_INSTALL_DIR "${VS_INSTALL_DIR}/VC/Tools/Llvm/x64/bin")
-else()
-    set(LLVM_INSTALL_DIR "${VS_INSTALL_DIR}/VC/Tools/Llvm/${CMAKE_HOST_SYSTEM_PROCESSOR}/bin")
+    if("${CMAKE_HOST_SYSTEM_PROCESSOR}" STREQUAL "AMD64")
+        set(LLVM_INSTALL_DIR "${VS_INSTALL_DIR}/VC/Tools/Llvm/x64/bin")
+    else()
+        set(LLVM_INSTALL_DIR "${VS_INSTALL_DIR}/VC/Tools/Llvm/${CMAKE_HOST_SYSTEM_PROCESSOR}/bin")
+    endif()
 endif()
 
 if (NOT EXISTS ${LLVM_INSTALL_DIR})

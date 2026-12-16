@@ -13,6 +13,7 @@ Abstract:
 --*/
 
 #include "precomp.h"
+#include "GunyahVirtualMachineBackend.h"
 #include "Localization.h"
 #include "LxssUserSession.h"
 #include "LxssInstance.h"
@@ -2871,7 +2872,7 @@ std::shared_ptr<LxssRunningInstance> LxssUserSessionImpl::_CreateInstance(_In_op
                 else
                 {
                     // Ensure the VM has been created.
-                    _CreateVm();
+                    _CreateVm(configuration.VhdFilePath);
                     instance = m_utilityVm->CreateInstance(
                         instanceId, configuration, LxMiniInitMessageLaunchInit, m_utilityVm->GetConfig().KernelBootTimeout, defaultUid, clientKey);
                 }
@@ -3142,13 +3143,52 @@ try
 CATCH_LOG();
 
 _Requires_exclusive_lock_held_(m_instanceLock)
-void LxssUserSessionImpl::_CreateVm()
+void LxssUserSessionImpl::_CreateVm(const std::filesystem::path& disk)
 {
     ExecutionContext context(Context::CreateVm);
     THROW_HR_IF(RPC_E_DISCONNECTED, m_disableNewInstanceCreation);
 
     // An operation may resume after session shutdown while waiting for a distribution to exit.
     THROW_HR_IF(RPC_E_DISCONNECTED, m_disableNewInstanceCreation);
+
+    std::filesystem::path gunyahDisk;
+    if (!disk.empty())
+    {
+        const auto directory = wsl::windows::common::wslutil::GetBasePath() / L"Gunyah";
+        for (const auto& candidate : {directory / L"ext4.vhdx", directory / L"Distro" / L"ext4.vhdx"})
+        {
+            if (GunyahVirtualMachineBackend::IsDiskPath(disk, candidate))
+            {
+                gunyahDisk = candidate;
+                break;
+            }
+        }
+
+        if (gunyahDisk.empty())
+        {
+            const auto root = directory / L"Distros";
+            const auto slot = disk.parent_path().filename().wstring();
+            const auto folder = root / slot;
+            const auto candidate = folder / L"ext4.vhdx";
+            auto attributesMatch = [](const std::filesystem::path& path, DWORD type) {
+                const auto attributes = GetFileAttributesW(path.c_str());
+                return attributes != INVALID_FILE_ATTRIBUTES &&
+                       (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == type;
+            };
+            if (slot.size() == 32 && slot.find_first_not_of(L"0123456789abcdefABCDEF") == std::wstring::npos &&
+                GunyahVirtualMachineBackend::IsDiskPath(disk, candidate) &&
+                attributesMatch(root, FILE_ATTRIBUTE_DIRECTORY) &&
+                attributesMatch(folder, FILE_ATTRIBUTE_DIRECTORY) && attributesMatch(candidate, 0))
+            {
+                gunyahDisk = candidate;
+            }
+        }
+
+        if (m_utilityVm && m_utilityVm->GetGunyahDisk() != gunyahDisk)
+        {
+            THROW_HR_WITH_USER_ERROR(WSL_E_DISTRO_NOT_STOPPED, L"Run wsl.exe --shutdown before switching virtual machine disks.");
+        }
+    }
 
     if (!m_utilityVm)
     {
@@ -3183,7 +3223,7 @@ void LxssUserSessionImpl::_CreateVm()
         };
 
         // Create the utility VM and register for callbacks.
-        m_utilityVm = WslCoreVm::Create(m_userToken, std::move(config), vmId, std::move(initializeDrvFs));
+        m_utilityVm = WslCoreVm::Create(m_userToken, std::move(config), vmId, std::move(initializeDrvFs), gunyahDisk);
 
         if (const auto tracker = m_httpProxyStateTracker)
         {
@@ -3877,7 +3917,7 @@ LxssUserSessionImpl::_RunUtilityVmSetup(_In_ const LXSS_DISTRO_CONFIGURATION& Co
 
     // Ensure that the Linux utility VM has been created.
     std::lock_guard lock(m_instanceLock);
-    _CreateVm();
+    _CreateVm(Configuration.VhdFilePath);
 
     WI_SetFlagIf(ExportFlags, LXSS_EXPORT_DISTRO_FLAGS_VERBOSE, SetVersion && m_utilityVm->GetConfig().SetVersionDebug);
 
